@@ -130,25 +130,52 @@ class FakeDataset(Dataset):
 def create_torch_dataset(
     data_config: _config.DataConfig, action_horizon: int, model_config: _model.BaseModelConfig
 ) -> Dataset:
-    """Create a dataset for training."""
-    repo_id = data_config.repo_id
-    if repo_id is None:
-        raise ValueError("Repo ID is not set. Cannot create dataset.")
-    if repo_id == "fake":
+    """Create a dataset for training.
+    
+    Supports both single dataset (via repo_id) and cotraining (via repo_ids).
+    For cotraining, returns a ConcatDataset that combines multiple datasets.
+    Each dataset gets its own prompt handling if prompt_from_task is True.
+    """
+    # Determine which repo_ids to use
+    if data_config.repo_ids is not None:
+        repo_ids = list(data_config.repo_ids)
+    elif data_config.repo_id is not None:
+        repo_ids = [data_config.repo_id]
+    else:
+        raise ValueError("Repo ID(s) not set. Cannot create dataset.")
+    
+    # Handle fake dataset
+    if len(repo_ids) == 1 and repo_ids[0] == "fake":
         return FakeDataset(model_config, num_samples=1024)
-
-    dataset_meta = lerobot_dataset.LeRobotDatasetMetadata(repo_id)
-    dataset = lerobot_dataset.LeRobotDataset(
-        data_config.repo_id,
-        delta_timestamps={
-            key: [t / dataset_meta.fps for t in range(action_horizon)] for key in data_config.action_sequence_keys
-        },
-    )
-
-    if data_config.prompt_from_task:
-        dataset = TransformedDataset(dataset, [_transforms.PromptFromLeRobotTask(dataset_meta.tasks)])
-
-    return dataset
+    
+    # Create datasets for each repo_id
+    datasets = []
+    for repo_id in repo_ids:
+        dataset_meta = lerobot_dataset.LeRobotDatasetMetadata(repo_id)
+        dataset = lerobot_dataset.LeRobotDataset(
+            repo_id,
+            delta_timestamps={
+                key: [t / dataset_meta.fps for t in range(action_horizon)] 
+                for key in data_config.action_sequence_keys
+            },
+        )
+        
+        # Each dataset gets its own prompt handling if enabled
+        if data_config.prompt_from_task:
+            dataset = TransformedDataset(
+                dataset, 
+                [_transforms.PromptFromLeRobotTask(dataset_meta.tasks)]
+            )
+        
+        datasets.append(dataset)
+    
+    # If single dataset, return it directly (backward compatible)
+    if len(datasets) == 1:
+        return datasets[0]
+    
+    # Multiple datasets: wrap in ConcatDataset
+    from torch.utils.data import ConcatDataset
+    return ConcatDataset(datasets)
 
 
 def create_rlds_dataset(
